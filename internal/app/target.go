@@ -14,19 +14,15 @@ type previewPage struct {
 }
 
 func selectPage(path string) (*previewPage, error) {
-	absolute, err := filepath.Abs(path)
+	directory, name, err := splitPagePath(path)
 	if err != nil {
-		return nil, err
-	}
-	directory, err := filepath.EvalSymlinks(filepath.Dir(absolute))
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("preview page %q: %w", path, err)
 	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("preview page %q: %w", path, err)
 	}
-	page := &previewPage{root: root, name: filepath.Base(absolute)}
+	page := &previewPage{root: root, name: name}
 	f, err := page.open()
 	if err != nil {
 		root.Close()
@@ -34,6 +30,23 @@ func selectPage(path string) (*previewPage, error) {
 	}
 	f.Close()
 	return page, nil
+}
+
+// Split without cleaning so the OS resolves parent components natively,
+// including symlinks before ".." on Unix, and trailing separators fail.
+func splitPagePath(path string) (string, string, error) {
+	if path == "" {
+		return "", "", fmt.Errorf("page must be a regular file")
+	}
+	vol := filepath.VolumeName(path)
+	directory, name := filepath.Split(path)
+	if name == "" || name == "." || name == ".." {
+		return "", "", fmt.Errorf("page must be a regular file")
+	}
+	if len(directory) == len(vol) {
+		directory += "."
+	}
+	return directory, name, nil
 }
 
 func (p *previewPage) open() (*os.File, error) {
