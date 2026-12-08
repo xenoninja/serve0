@@ -72,6 +72,9 @@ func (p *previewPage) openPath(path string) (*os.File, error) {
 			if links > 40 {
 				return nil, fmt.Errorf("too many page symlinks")
 			}
+			if err := verifySymlinkComponent(current, part, info); err != nil {
+				return nil, err
+			}
 			target, err := current.Readlink(part)
 			if err != nil {
 				return nil, err
@@ -96,9 +99,8 @@ func (p *previewPage) openPath(path string) (*os.File, error) {
 				return nil, err
 			}
 			defer next.Close()
-			opened, err := next.Stat(".")
-			if err != nil || !os.SameFile(info, opened) {
-				return nil, fmt.Errorf("preview directory changed while opening page")
+			if err := verifyOpenedDir(next, info); err != nil {
+				return nil, err
 			}
 			directories = append(directories, next)
 			continue
@@ -110,10 +112,9 @@ func (p *previewPage) openPath(path string) (*os.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		opened, err := f.Stat()
-		if err != nil || !os.SameFile(info, opened) {
+		if err := verifyOpenedFile(f, info); err != nil {
 			f.Close()
-			return nil, fmt.Errorf("preview page changed while opening")
+			return nil, err
 		}
 		return f, nil
 	}
@@ -170,9 +171,13 @@ func (p *previewPage) relativeTarget(path string) (string, error) {
 
 func hiddenPath(path string) bool {
 	for _, part := range strings.Split(path, string(filepath.Separator)) {
-		if strings.HasPrefix(part, ".") && part != "." && part != ".." {
+		if hiddenComponent(part) {
 			return true
 		}
 	}
 	return false
+}
+
+func hiddenComponent(part string) bool {
+	return strings.HasPrefix(part, ".") && part != "." && part != ".."
 }
