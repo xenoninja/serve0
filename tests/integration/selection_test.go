@@ -1,11 +1,24 @@
 package integration_test
 
 import (
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 )
+
+// Read the allocated port from startup output and exercise the preview via loopback.
+func startSelectionPreview(t *testing.T, dir, page string) string {
+	t.Helper()
+	p := start(t, dir, page)
+	candidate, err := url.Parse(p.urls[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "http://" + net.JoinHostPort("127.0.0.1", candidate.Port()) + "/"
+}
 
 func TestSelectedCLIPathSymlinkParent(t *testing.T) {
 	sep := string(filepath.Separator)
@@ -43,26 +56,26 @@ func TestSelectedCLIPathSymlinkParent(t *testing.T) {
 					arg = dir + sep + arg
 				}
 
-				p := start(t, workDir, arg)
+				baseURL := startSelectionPreview(t, workDir, arg)
 				if runtime.GOOS == "windows" {
-					get(t, p.urls[0], 200, "<h1>top</h1>")
-					get(t, p.urls[0]+"sibling.txt", 200, "top sibling")
-					get(t, p.urls[0]+"top-only.txt", 200, "only top")
-					get(t, p.urls[0]+"nested-only.txt", 404, "404 page not found\n")
+					get(t, baseURL, 200, "<h1>top</h1>")
+					get(t, baseURL+"sibling.txt", 200, "top sibling")
+					get(t, baseURL+"top-only.txt", 200, "only top")
+					get(t, baseURL+"nested-only.txt", 404, "404 page not found\n")
 					return
 				}
 
-				get(t, p.urls[0], 200, "<h1>nested</h1>")
-				get(t, p.urls[0]+"page.html", 200, "<h1>nested</h1>")
-				get(t, p.urls[0]+"sibling.txt", 200, "nested sibling")
-				get(t, p.urls[0]+"nested-only.txt", 200, "only nested")
-				get(t, p.urls[0]+"top-only.txt", 404, "404 page not found\n")
+				get(t, baseURL, 200, "<h1>nested</h1>")
+				get(t, baseURL+"page.html", 200, "<h1>nested</h1>")
+				get(t, baseURL+"sibling.txt", 200, "nested sibling")
+				get(t, baseURL+"nested-only.txt", 200, "only nested")
+				get(t, baseURL+"top-only.txt", 404, "404 page not found\n")
 
 				// Refresh sees saved edits in the resolved preview directory.
 				writeFile(t, filepath.Join(dir, "nested", "page.html"), "<h1>nested edited</h1>")
 				writeFile(t, filepath.Join(dir, "nested", "sibling.txt"), "nested sibling edited")
-				get(t, p.urls[0], 200, "<h1>nested edited</h1>")
-				get(t, p.urls[0]+"sibling.txt", 200, "nested sibling edited")
+				get(t, baseURL, 200, "<h1>nested edited</h1>")
+				get(t, baseURL+"sibling.txt", 200, "nested sibling edited")
 
 				// Retained directory handle survives link removal and directory rename.
 				if err := os.Remove(filepath.Join(dir, "link")); err != nil {
@@ -74,11 +87,11 @@ func TestSelectedCLIPathSymlinkParent(t *testing.T) {
 				}
 				writeFile(t, filepath.Join(dir, "nested", "page.html"), "<h1>replacement</h1>")
 				writeFile(t, filepath.Join(dir, "nested", "sibling.txt"), "replacement sibling")
-				get(t, p.urls[0], 200, "<h1>nested edited</h1>")
-				get(t, p.urls[0]+"sibling.txt", 200, "nested sibling edited")
+				get(t, baseURL, 200, "<h1>nested edited</h1>")
+				get(t, baseURL+"sibling.txt", 200, "nested sibling edited")
 
 				writeFile(t, filepath.Join(moved, "page.html"), "<h1>moved edited</h1>")
-				get(t, p.urls[0], 200, "<h1>moved edited</h1>")
+				get(t, baseURL, 200, "<h1>moved edited</h1>")
 			})
 		}
 	}
@@ -105,9 +118,9 @@ func TestSelectedCLIPathValidationThroughSymlinkParent(t *testing.T) {
 
 	for _, name := range []string{"alias.html", "abs-alias.html"} {
 		t.Run(name, func(t *testing.T) {
-			p := start(t, dir, "link/../"+name)
-			get(t, p.urls[0], 200, "<h1>nested</h1>")
-			get(t, p.urls[0]+"sibling.txt", 200, "nested sibling")
+			baseURL := startSelectionPreview(t, dir, "link/../"+name)
+			get(t, baseURL, 200, "<h1>nested</h1>")
+			get(t, baseURL+"sibling.txt", 200, "nested sibling")
 		})
 	}
 }
@@ -178,9 +191,9 @@ func TestSelectedCLIPathTrailingSeparatorAndParents(t *testing.T) {
 		{"absolute", t.TempDir(), dir + sep + relValid},
 	} {
 		t.Run("valid-real-parent/"+tc.name, func(t *testing.T) {
-			p := start(t, tc.workDir, tc.arg)
-			get(t, p.urls[0], 200, "<h1>top</h1>")
-			get(t, p.urls[0]+"sibling.txt", 200, "top sibling")
+			baseURL := startSelectionPreview(t, tc.workDir, tc.arg)
+			get(t, baseURL, 200, "<h1>top</h1>")
+			get(t, baseURL+"sibling.txt", 200, "top sibling")
 		})
 	}
 }
