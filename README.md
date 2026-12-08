@@ -104,15 +104,19 @@ Running `serve0 preview/mockup.html` serves the page at `/`, the stylesheet at
 `/styles.css`, and the image at `/images/logo.png`. References such as
 `href="styles.css"` and `src="images/logo.png"` work directly.
 
-Every ordinary file beneath the preview directory is available by its URL,
-including files the page does not reference. Use a dedicated preview directory
-to control what you share. Directory listings, dotfiles, dot-directories, and
-links outside the preview directory are blocked. Missing or prohibited paths
-return 404; unknown routes do not fall back to the preview page.
+Every ordinary file with a portable filename beneath the preview directory is
+available by its URL, including files the page does not reference. Use a
+dedicated preview directory to control what you share. Directory listings,
+dotfiles, dot-directories, links outside the preview directory, and request
+paths containing `\` or `:` (as well as platform-invalid or reserved filenames
+such as Windows device names) are blocked. Missing or prohibited paths return
+404; unknown routes do not fall back to the preview page. Only `GET` and `HEAD`
+requests are allowed; unsupported HTTP methods return 405 with an `Allow`
+header.
 
-Responses use `Cache-Control: no-store`, so an ordinary refresh fetches saved
-changes without restarting serve0. It does not open a browser, automatically
-reload pages, or build or run an application backend.
+Successful preview responses use `Cache-Control: no-store`, so an ordinary
+refresh fetches saved changes without restarting serve0. It does not open a
+browser, automatically reload pages, or build or run an application backend.
 
 ### Remote previews
 
@@ -132,10 +136,11 @@ Build from the repository root:
 go build -o serve0 .
 ```
 
-Run the integration tests and static checks:
+Run the tests uncached and run static checks (use `-count=1` so integration
+tests rebuild and re-run against source changes):
 
 ```sh
-go test ./...
+go test -count=1 ./...
 go vet ./...
 ```
 

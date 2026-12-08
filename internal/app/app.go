@@ -14,6 +14,56 @@ import (
 	"time"
 )
 
+const (
+	// Header-read and idle timeouts bound stalled or unused connections while
+	// leaving body transfers untimed so large preview assets can finish streaming.
+	readHeaderTimeout = 10 * time.Second
+	idleTimeout       = 60 * time.Second
+)
+
+func newPreviewServer(page *previewPage) *http.Server {
+	return &http.Server{
+		Handler:           newPreviewHandler(page),
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+	}
+}
+
+func newPreviewHandler(page *previewPage) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+			return
+		}
+		// A missing asset may be created before the next refresh.
+		w.Header().Set("Cache-Control", "no-store")
+		name := page.name
+		if r.URL.Path != "/" {
+			name = strings.TrimPrefix(r.URL.Path, "/")
+			// URL.Path is already decoded. Reject ambiguous paths before any cleaning.
+			if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
+				http.NotFound(w, r)
+				return
+			}
+			name = filepath.FromSlash(name)
+		}
+		f, err := page.openPath(name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		if r.URL.Path == "/" {
+			// Leave charset unset so HTML documents can declare their own encoding.
+			w.Header().Set("Content-Type", "text/html")
+		}
+		// A zero modification time disables conditional date responses: even edits
+		// within one second must be visible on an ordinary browser refresh.
+		http.ServeContent(w, r, name, time.Time{}, f)
+	})
+}
+
 // Run executes the command using the process streams and working directory.
 // It serves until interrupted or an error occurs; version is the build identifier.
 func Run(args []string, version string) error {
@@ -57,31 +107,7 @@ Directory listings and hidden paths are disabled. Press Ctrl+C to stop.
 		return err
 	}
 	defer listener.Close()
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		name := page.name
-		if r.URL.Path != "/" {
-			name = strings.TrimPrefix(r.URL.Path, "/")
-			// URL.Path is already decoded. Reject ambiguous paths before any cleaning.
-			if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:") {
-				http.NotFound(w, r)
-				return
-			}
-			name = filepath.FromSlash(name)
-		}
-		f, err := page.openPath(name)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		defer f.Close()
-		if r.URL.Path == "/" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		}
-		// A zero modification time disables conditional date responses: even edits
-		// within one second must be visible on an ordinary browser refresh.
-		http.ServeContent(w, r, name, time.Time{}, f)
-	})}
+	server := newPreviewServer(page)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
 	defer signal.Stop(stop)
