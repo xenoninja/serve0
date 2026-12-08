@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,55 @@ type preview struct {
 	cmd     *exec.Cmd
 	done    chan error
 	urls    []string
+	url     string
 	stopped bool
+}
+
+func parseCandidateURL(raw string) (string, string, net.IP, error) {
+	if !strings.HasPrefix(raw, "http://") || !strings.HasSuffix(raw, "/") {
+		return "", "", nil, fmt.Errorf("malformed candidate URL %q", raw)
+	}
+	address := strings.TrimSuffix(strings.TrimPrefix(raw, "http://"), "/")
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("candidate %q: %w", raw, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil {
+		return "", "", nil, fmt.Errorf("candidate %q is not an IPv4 address", raw)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", "", nil, fmt.Errorf("candidate %q has invalid port %q", raw, port)
+	}
+	return host, port, ip, nil
+}
+
+func selectLoopbackURL(urls []string) (string, error) {
+	var fallback string
+	var anyPort string
+	for _, raw := range urls {
+		host, port, ip, err := parseCandidateURL(raw)
+		if err != nil {
+			return "", err
+		}
+		if anyPort == "" {
+			anyPort = port
+		}
+		if host == "127.0.0.1" {
+			return raw, nil
+		}
+		if fallback == "" && ip.IsLoopback() {
+			fallback = raw
+		}
+	}
+	if fallback != "" {
+		return fallback, nil
+	}
+	if anyPort != "" {
+		return fmt.Sprintf("http://127.0.0.1:%s/", anyPort), nil
+	}
+	return "", fmt.Errorf("no candidate URLs")
 }
 
 func start(t *testing.T, dir string, args ...string) *preview {
@@ -105,6 +154,11 @@ func start(t *testing.T, dir string, args ...string) *preview {
 				if len(p.urls) == 0 {
 					t.Fatal("no URLs")
 				}
+				loopback, err := selectLoopbackURL(p.urls)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.url = loopback
 				return p
 			}
 		case <-timer.C:
@@ -144,15 +198,15 @@ func get(t *testing.T, url string, status int, body string) http.Header {
 func TestPreviewLifecycle(t *testing.T) {
 	dir, page := fixture(t)
 	p := start(t, dir, filepath.Base(page))
-	h := get(t, p.urls[0], 200, "<h1>chosen</h1>")
-	if !strings.HasPrefix(h.Get("Content-Type"), "text/html") {
+	h := get(t, p.url, 200, "<h1>chosen</h1>")
+	if h.Get("Content-Type") != "text/html" {
 		t.Fatal(h)
 	}
-	get(t, p.urls[0]+"chosen.html", 200, "")
+	get(t, p.url+"chosen.html", 200, "")
 	if err := os.WriteFile(page, []byte("<h1>edited</h1>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	get(t, p.urls[0], 200, "<h1>edited</h1>")
+	get(t, p.url, 200, "<h1>edited</h1>")
 	if h.Get("Cache-Control") != "no-store" {
 		t.Fatal("refresh may use stale cache", h)
 	}
@@ -168,7 +222,7 @@ func TestPreviewLifecycle(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("shutdown timed out")
 	}
-	address := strings.TrimSuffix(strings.TrimPrefix(p.urls[0], "http://"), "/")
+	address := strings.TrimSuffix(strings.TrimPrefix(p.url, "http://"), "/")
 	conn, err := net.DialTimeout("tcp4", address, time.Second)
 	if err == nil {
 		conn.Close()
@@ -250,16 +304,31 @@ func TestSelectedPageBoundary(t *testing.T) {
 		if err := os.Symlink(target, page); err != nil {
 			t.Fatal(err)
 		}
-		get(t, p.urls[0], 404, "")
+		get(t, p.url, 404, "")
 	}
 	if err := os.Remove(page); err != nil {
 		t.Fatal(err)
 	}
-	get(t, p.urls[0], 404, "")
+	get(t, p.url, 404, "")
 	if err := os.Mkdir(page, 0700); err != nil {
 		t.Fatal(err)
 	}
-	get(t, p.urls[0], 404, "")
+	get(t, p.url, 404, "")
+}
+
+func TestSelectLoopbackURL(t *testing.T) {
+	got, err := selectLoopbackURL([]string{
+		"http://192.168.97.0:8080/",
+		"http://198.18.0.1:8080/",
+		"http://127.0.0.1:8080/",
+	})
+	if err != nil || got != "http://127.0.0.1:8080/" {
+		t.Fatalf("selectLoopbackURL = %q, %v", got, err)
+	}
+	got, err = selectLoopbackURL([]string{"http://192.168.97.0:8080/"})
+	if err != nil || got != "http://127.0.0.1:8080/" {
+		t.Fatalf("selectLoopbackURL fallback = %q, %v", got, err)
+	}
 }
 
 func TestPortsAndAddresses(t *testing.T) {
@@ -269,10 +338,14 @@ func TestPortsAndAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := map[string]bool{}
+	hasLocalLoopback := false
 	for _, address := range addresses {
 		ip, _, err := net.ParseCIDR(address.String())
-		if err == nil && ip.To4() != nil {
+		if err == nil && ip.To4() != nil && !ip.IsUnspecified() {
 			local[ip.String()] = true
+			if ip.IsLoopback() {
+				hasLocalLoopback = true
+			}
 		}
 	}
 	for _, port := range []string{"0", "explicit"} {
@@ -287,25 +360,40 @@ func TestPortsAndAddresses(t *testing.T) {
 				l.Close()
 			}
 			p := start(t, dir, page, requested)
-			connectedNonLoopback := false
+			var commonPort string
+			printedLoopback := false
+			printedNonLoopback := false
 			for _, url := range p.urls {
-				address := strings.TrimSuffix(strings.TrimPrefix(url, "http://"), "/")
-				host, actual, err := net.SplitHostPort(address)
+				host, actual, ip, err := parseCandidateURL(url)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !local[host] || net.ParseIP(host).IsUnspecified() || actual == "0" {
+				if !local[host] || ip.IsUnspecified() {
 					t.Fatalf("invalid candidate %s", url)
+				}
+				if commonPort == "" {
+					commonPort = actual
+				} else if actual != commonPort {
+					t.Fatalf("inconsistent candidate ports: %s vs %s", actual, commonPort)
 				}
 				if port == "explicit" && actual != requested {
 					t.Fatalf("port %s, want %s", actual, requested)
 				}
-				get(t, url, 200, "<h1>chosen</h1>")
-				if !net.ParseIP(host).IsLoopback() {
-					connectedNonLoopback = true
+				if ip.IsLoopback() {
+					printedLoopback = true
+				} else {
+					printedNonLoopback = true
 				}
 			}
-			if !connectedNonLoopback {
+			if hasLocalLoopback && !printedLoopback {
+				t.Fatalf("expected loopback candidate in %v", p.urls)
+			}
+			_, loopbackPort, loopbackIP, err := parseCandidateURL(p.url)
+			if err != nil || !loopbackIP.IsLoopback() || loopbackPort != commonPort {
+				t.Fatalf("selected loopback URL %q does not match port %s", p.url, commonPort)
+			}
+			get(t, p.url, 200, "<h1>chosen</h1>")
+			if !printedNonLoopback {
 				t.Log("no non-loopback IPv4 candidate available")
 			}
 		})
@@ -335,7 +423,7 @@ func TestReadablePageAndInternalSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := start(t, dir, link)
-	get(t, p.urls[0], 200, "<h1>chosen</h1>")
+	get(t, p.url, 200, "<h1>chosen</h1>")
 	if err := os.Chmod(page, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +433,7 @@ func TestReadablePageAndInternalSymlink(t *testing.T) {
 		t.Skip("environment can read mode-000 files")
 	}
 	invoke(t, dir, false, page)
-	get(t, p.urls[0], 404, "")
+	get(t, p.url, 404, "")
 }
 
 func TestPreviewDirectoryRename(t *testing.T) {
@@ -364,20 +452,20 @@ func TestPreviewDirectoryRename(t *testing.T) {
 		if err := os.Rename(dir, dir+"-moved"); err == nil {
 			t.Fatal("renamed an open preview directory on Windows")
 		}
-		get(t, p.urls[0], 200, "original")
+		get(t, p.url, 200, "original")
 		return
 	}
 	if err := os.Rename(dir, dir+"-moved"); err != nil {
 		t.Fatal(err)
 	}
-	get(t, p.urls[0], 200, "original")
+	get(t, p.url, 200, "original")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(page, []byte("replacement"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	get(t, p.urls[0], 200, "original")
+	get(t, p.url, 200, "original")
 }
 
 func TestAbsoluteSymlinksThroughDirectoryAlias(t *testing.T) {
@@ -391,8 +479,8 @@ func TestAbsoluteSymlinksThroughDirectoryAlias(t *testing.T) {
 	for _, selectedDir := range []string{dir, alias} {
 		t.Run(filepath.Base(selectedDir), func(t *testing.T) {
 			p := start(t, parent, filepath.Join(selectedDir, "page-alias.html"))
-			get(t, p.urls[0], 200, "chosen preview")
-			get(t, p.urls[0]+"self/page-alias.html", 200, "chosen preview")
+			get(t, p.url, 200, "chosen preview")
+			get(t, p.url+"self/page-alias.html", 200, "chosen preview")
 		})
 	}
 }
@@ -458,7 +546,7 @@ func TestConcurrentReplacementDoesNotExposeHiddenFile(t *testing.T) {
 				}
 			}()
 			for i := 0; i < 200; i++ {
-				res, err := client.Get(p.urls[0] + route)
+				res, err := client.Get(p.url + route)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -482,12 +570,12 @@ func TestPreviewAssetsAndRefresh(t *testing.T) {
 	dir, page := fixture(t)
 	writeFile(t, filepath.Join(dir, "style.css"), "body { color: red; }")
 	p := start(t, t.TempDir(), page)
-	h := get(t, p.urls[0]+"style.css", 200, "body { color: red; }")
+	h := get(t, p.url+"style.css", 200, "body { color: red; }")
 	if !strings.HasPrefix(h.Get("Content-Type"), "text/css") || h.Get("Cache-Control") != "no-store" {
 		t.Fatal(h)
 	}
 	writeFile(t, filepath.Join(dir, "style.css"), "body { color: blue; }")
-	get(t, p.urls[0]+"style.css", 200, "body { color: blue; }")
+	get(t, p.url+"style.css", 200, "body { color: blue; }")
 }
 
 func writeFile(t *testing.T, path, body string) {
@@ -516,7 +604,7 @@ func TestNestedAndUnreferencedPreviewAssets(t *testing.T) {
 	p := start(t, t.TempDir(), page)
 	for _, file := range files {
 		t.Run(file.path, func(t *testing.T) {
-			h := get(t, p.urls[0]+file.path, 200, file.body)
+			h := get(t, p.url+file.path, 200, file.body)
 			typ, _, err := mime.ParseMediaType(h.Get("Content-Type"))
 			if err != nil || (typ != file.contentType && !(file.path == "app.js" && typ == "application/javascript")) {
 				t.Fatal(h)
@@ -527,7 +615,7 @@ func TestNestedAndUnreferencedPreviewAssets(t *testing.T) {
 		})
 	}
 	for _, path := range []string{"assets", "assets/", "missing", "missing.html", "assets/missing.css"} {
-		get(t, p.urls[0]+path, 404, "404 page not found\n")
+		get(t, p.url+path, 404, "404 page not found\n")
 	}
 }
 
@@ -565,10 +653,10 @@ func TestPreviewAssetBoundary(t *testing.T) {
 		"C:%5cWindows%5cwin.ini", "chosen.html::$DATA",
 		"escape.txt", "escape-dir/outside.txt", "hidden-alias", "hidden-dir/secret.txt", "hidden-hop.txt",
 	} {
-		t.Run(path, func(t *testing.T) { get(t, p.urls[0]+path, 404, "404 page not found\n") })
+		t.Run(path, func(t *testing.T) { get(t, p.url+path, 404, "404 page not found\n") })
 	}
-	get(t, p.urls[0]+"alias.txt", 200, "public asset")
-	get(t, p.urls[0]+"nested/alias.txt", 200, "public asset")
+	get(t, p.url+"alias.txt", 200, "public asset")
+	get(t, p.url+"nested/alias.txt", 200, "public asset")
 }
 
 func TestSymlinkParentResolution(t *testing.T) {
@@ -605,11 +693,11 @@ func TestSymlinkParentResolution(t *testing.T) {
 				t.Fatalf("symlink fixture target = %q, want %q", stored, target)
 			}
 			p := start(t, dir, page)
-			get(t, p.urls[0]+"alias.html", 200, "correct preview")
+			get(t, p.url+"alias.html", 200, "correct preview")
 			selected := start(t, dir, alias)
-			get(t, selected.urls[0], 200, "correct preview")
+			get(t, selected.url, 200, "correct preview")
 			symlink(t, dir, filepath.Join(dir, "directory-alias"))
-			get(t, p.urls[0]+"directory-alias/alias.html", 200, "correct preview")
+			get(t, p.url+"directory-alias/alias.html", 200, "correct preview")
 
 			// A parent component must not erase a prohibited or missing hop.
 			outside := t.TempDir()
@@ -627,8 +715,8 @@ func TestSymlinkParentResolution(t *testing.T) {
 					t.Fatal(err)
 				}
 				symlink(t, destination, filepath.Join(dir, "jump"))
-				get(t, p.urls[0]+"alias.html", 404, "404 page not found\n")
-				get(t, selected.urls[0], 404, "404 page not found\n")
+				get(t, p.url+"alias.html", 404, "404 page not found\n")
+				get(t, selected.url, 404, "404 page not found\n")
 			}
 		})
 	}
@@ -643,7 +731,7 @@ func TestPreviewAssetTargetsChangeWhileRunning(t *testing.T) {
 	alias := filepath.Join(dir, "alias")
 	symlink(t, "public", alias)
 	p := start(t, t.TempDir(), page)
-	get(t, p.urls[0]+"alias/asset.txt", 200, "public asset")
+	get(t, p.url+"alias/asset.txt", 200, "public asset")
 	for _, target := range []string{outside, ".hidden", "public"} {
 		if err := os.Remove(alias); err != nil {
 			t.Fatal(err)
@@ -653,7 +741,7 @@ func TestPreviewAssetTargetsChangeWhileRunning(t *testing.T) {
 		if target == "public" {
 			status, body = 200, "public asset"
 		}
-		get(t, p.urls[0]+"alias/asset.txt", status, body)
+		get(t, p.url+"alias/asset.txt", status, body)
 	}
 	// Replace the target itself, leaving the alias unchanged.
 	asset := filepath.Join(dir, "public", "asset.txt")
@@ -662,19 +750,19 @@ func TestPreviewAssetTargetsChangeWhileRunning(t *testing.T) {
 			t.Fatal(err)
 		}
 		symlink(t, target, asset)
-		get(t, p.urls[0]+"alias/asset.txt", 404, "404 page not found\n")
+		get(t, p.url+"alias/asset.txt", 404, "404 page not found\n")
 	}
 	if err := os.Remove(asset); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, asset, "restored")
-	get(t, p.urls[0]+"alias/asset.txt", 200, "restored")
+	get(t, p.url+"alias/asset.txt", 200, "restored")
 	// A real directory can also be replaced with a link during the preview.
 	if err := os.Rename(filepath.Join(dir, "public"), filepath.Join(dir, "moved")); err != nil {
 		t.Fatal(err)
 	}
 	symlink(t, outside, filepath.Join(dir, "public"))
-	get(t, p.urls[0]+"alias/asset.txt", 404, "404 page not found\n")
+	get(t, p.url+"alias/asset.txt", 404, "404 page not found\n")
 }
 
 func TestRefreshIgnoresConditionalDates(t *testing.T) {
@@ -682,11 +770,11 @@ func TestRefreshIgnoresConditionalDates(t *testing.T) {
 	asset := filepath.Join(dir, "style.css")
 	writeFile(t, asset, "body { color: red; }")
 	p := start(t, dir, page)
-	get(t, p.urls[0]+"style.css", 200, "body { color: red; }")
+	get(t, p.url+"style.css", 200, "body { color: red; }")
 	writeFile(t, asset, "body { color: blue; }")
 	writeFile(t, page, "<h1>edited</h1>")
 	for path, want := range map[string]string{"": "<h1>edited</h1>", "style.css": "body { color: blue; }"} {
-		req, err := http.NewRequest(http.MethodGet, p.urls[0]+path, nil)
+		req, err := http.NewRequest(http.MethodGet, p.url+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -699,6 +787,122 @@ func TestRefreshIgnoresConditionalDates(t *testing.T) {
 		res.Body.Close()
 		if err != nil || res.StatusCode != 200 || string(body) != want || res.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("refresh %s: status %d, body %q, headers %v, error %v", path, res.StatusCode, body, res.Header, err)
+		}
+	}
+}
+
+func TestHTTPMethodsAndRootContentType(t *testing.T) {
+	dir := t.TempDir()
+	latin1 := []byte("<!doctype html><meta charset=\"iso-8859-1\"><p>caf\xe9</p>")
+	page := filepath.Join(dir, "latin1.html")
+	if err := os.WriteFile(page, latin1, 0600); err != nil {
+		t.Fatal(err)
+	}
+	css := "body { color: red; }"
+	writeFile(t, filepath.Join(dir, "style.css"), css)
+	p := start(t, dir, page)
+
+	// Root GET serves text/html without forcing charset=utf-8.
+	h := get(t, p.url, 200, string(latin1))
+	if got := h.Get("Content-Type"); got != "text/html" {
+		t.Fatalf("GET / Content-Type = %q, want %q", got, "text/html")
+	}
+	if got := h.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("GET / Cache-Control = %q, want no-store", got)
+	}
+
+	// HEAD is allowed for the root page and assets, with headers and no body.
+	for _, tc := range []struct {
+		path, wantType string
+		wantLen        int
+	}{
+		{"", "text/html", len(latin1)},
+		{"style.css", "text/css", len(css)},
+	} {
+		t.Run("HEAD/"+tc.path, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodHead, p.url+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != http.StatusOK || len(data) != 0 {
+				t.Fatalf("HEAD /%s: status %d, body %q", tc.path, res.StatusCode, data)
+			}
+			if res.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("HEAD /%s: Cache-Control = %q", tc.path, res.Header.Get("Cache-Control"))
+			}
+			if res.Header.Get("Content-Length") != strconv.Itoa(tc.wantLen) {
+				t.Fatalf("HEAD /%s: Content-Length = %q, want %d", tc.path, res.Header.Get("Content-Length"), tc.wantLen)
+			}
+			if tc.path == "" {
+				if got := res.Header.Get("Content-Type"); got != tc.wantType {
+					t.Fatalf("HEAD /: Content-Type = %q, want %q", got, tc.wantType)
+				}
+			} else if !strings.HasPrefix(res.Header.Get("Content-Type"), tc.wantType) {
+				t.Fatalf("HEAD /%s: Content-Type = %q, want prefix %q", tc.path, res.Header.Get("Content-Type"), tc.wantType)
+			}
+		})
+	}
+
+	// Missing paths do not carry no-store.
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		t.Run(method+"/missing", func(t *testing.T) {
+			req, err := http.NewRequest(method, p.url+"missing", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != http.StatusNotFound {
+				t.Fatalf("%s /missing: status %d, want 404", method, res.StatusCode)
+			}
+			if got := res.Header.Get("Cache-Control"); got != "" {
+				t.Fatalf("%s /missing: Cache-Control = %q, want empty", method, got)
+			}
+			if method == http.MethodHead && len(data) != 0 {
+				t.Fatalf("HEAD /missing: body %q, want empty", data)
+			}
+		})
+	}
+
+	// Unsupported methods return 405 with Allow: GET, HEAD and without no-store.
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch, http.MethodOptions} {
+		for _, path := range []string{"", "style.css", "missing"} {
+			t.Run(method+"/"+path, func(t *testing.T) {
+				req, err := http.NewRequest(method, p.url+path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != http.StatusMethodNotAllowed {
+					t.Fatalf("%s /%s: status %d, want 405", method, path, res.StatusCode)
+				}
+				if got := res.Header.Get("Allow"); got != "GET, HEAD" {
+					t.Fatalf("%s /%s: Allow = %q, want %q", method, path, got, "GET, HEAD")
+				}
+				if got := res.Header.Get("Cache-Control"); got != "" {
+					t.Fatalf("%s /%s: Cache-Control = %q, want empty", method, path, got)
+				}
+			})
 		}
 	}
 }
