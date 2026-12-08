@@ -146,7 +146,8 @@ permission to create symlinks.
 The command implementation lives in `internal/app/`, executable integration
 tests in `tests/integration/`, and release packaging in `cmd/package/`.
 
-To build ZIPs for all six supported targets and a `SHA256SUMS` file in `dist/`:
+To build ZIPs for all six supported targets and a `SHA256SUMS` file in
+`dist/vMAJOR.MINOR.PATCH/`:
 
 ```sh
 go run ./cmd/package -version vMAJOR.MINOR.PATCH

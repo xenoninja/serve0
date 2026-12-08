@@ -25,11 +25,12 @@ jobs:
         run: |
           go run ./cmd/package -version "$VERSION" -out dist
           go run ./cmd/package -version "$VERSION" -out repeated
-          diff dist/SHA256SUMS repeated/SHA256SUMS
+          diff "dist/$VERSION/SHA256SUMS" "repeated/$VERSION/SHA256SUMS"
+          (cd "dist/$VERSION" && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: packages
-          path: dist/*
+          path: dist/${{ env.VERSION }}/*
           if-no-files-found: error
 
   native:
