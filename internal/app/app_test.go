@@ -150,8 +150,8 @@ func TestPreviewHandlerMethods(t *testing.T) {
 			if res.StatusCode != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404", res.StatusCode)
 			}
-			if got := res.Header.Get("Cache-Control"); got != "" {
-				t.Fatalf("404 Cache-Control = %q, want empty", got)
+			if got := res.Header.Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("404 Cache-Control = %q, want no-store", got)
 			}
 			if method == http.MethodHead && len(data) != 0 {
 				t.Fatalf("HEAD 404 body = %q, want empty", data)

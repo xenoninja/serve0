@@ -852,7 +852,7 @@ func TestHTTPMethodsAndRootContentType(t *testing.T) {
 		})
 	}
 
-	// Missing paths do not carry no-store.
+	// Missing assets must be fetched again on refresh.
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		t.Run(method+"/missing", func(t *testing.T) {
 			req, err := http.NewRequest(method, p.url+"missing", nil)
@@ -871,8 +871,8 @@ func TestHTTPMethodsAndRootContentType(t *testing.T) {
 			if res.StatusCode != http.StatusNotFound {
 				t.Fatalf("%s /missing: status %d, want 404", method, res.StatusCode)
 			}
-			if got := res.Header.Get("Cache-Control"); got != "" {
-				t.Fatalf("%s /missing: Cache-Control = %q, want empty", method, got)
+			if got := res.Header.Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("%s /missing: Cache-Control = %q, want no-store", method, got)
 			}
 			if method == http.MethodHead && len(data) != 0 {
 				t.Fatalf("HEAD /missing: body %q, want empty", data)

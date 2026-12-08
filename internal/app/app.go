@@ -36,6 +36,8 @@ func newPreviewHandler(page *previewPage) http.Handler {
 			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 			return
 		}
+		// A missing asset may be created before the next refresh.
+		w.Header().Set("Cache-Control", "no-store")
 		name := page.name
 		if r.URL.Path != "/" {
 			name = strings.TrimPrefix(r.URL.Path, "/")
@@ -52,7 +54,6 @@ func newPreviewHandler(page *previewPage) http.Handler {
 			return
 		}
 		defer f.Close()
-		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/" {
 			// Leave charset unset so HTML documents can declare their own encoding.
 			w.Header().Set("Content-Type", "text/html")
