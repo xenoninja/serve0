@@ -30,6 +30,10 @@ var targets = []target{
 	{goos: "windows", goarch: "arm64", executable: "serve0.exe"},
 }
 
+func (t target) archiveName(version string) string {
+	return fmt.Sprintf("serve0_%s_%s_%s.zip", version, t.goos, t.goarch)
+}
+
 type buildOptions struct {
 	sourceDir   string
 	stdout      io.Writer
@@ -186,7 +190,7 @@ func build(version, out string, opts buildOptions) error {
 		if err := opts.compile(version, t, binary); err != nil {
 			return err
 		}
-		name := fmt.Sprintf("serve0_%s_%s_%s.zip", version, t.goos, t.goarch)
+		name := t.archiveName(version)
 		stagedArchive := filepath.Join(stageDir, name)
 		if err := archive(stagedArchive, binary, readmePath, t.executable); err != nil {
 			return err
@@ -264,8 +268,12 @@ func isReleaseEntry(entry os.DirEntry, version string) bool {
 	if name == "SHA256SUMS" {
 		return true
 	}
-	prefix := "serve0_" + version + "_"
-	return strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".zip") && len(name) > len(prefix)+len(".zip")
+	for _, t := range targets {
+		if name == t.archiveName(version) {
+			return true
+		}
+	}
+	return false
 }
 
 func acquirePublishLock(lockDir string, timeout time.Duration) (func(), error) {

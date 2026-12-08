@@ -336,7 +336,8 @@ func TestPublishRefusesNonReleaseTarget(t *testing.T) {
 	if err := os.MkdirAll(dirTarget, 0755); err != nil {
 		t.Fatal(err)
 	}
-	unrelated := filepath.Join(dirTarget, "notes.txt")
+	// A similarly named archive for a custom target belongs to the user.
+	unrelated := filepath.Join(dirTarget, "serve0_v1.0.1_custom.zip")
 	if err := os.WriteFile(unrelated, []byte("do not delete"), 0644); err != nil {
 		t.Fatal(err)
 	}
